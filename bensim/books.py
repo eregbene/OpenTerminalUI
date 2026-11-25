@@ -34,7 +34,7 @@ import traceback
 import numpy as np
 import pandas as pd
 
-from . import bridge, db, fvg_strategy, guard, news_block, sflow
+from . import bridge, coil, db, fvg_strategy, guard, news_block, sflow
 from . import cta_momentum as cta
 from . import parallax as px
 from .backtest import Exec, _spread, resample
@@ -48,6 +48,7 @@ MAGICS = {"imbalance": 770104, "enigma": 770105, "sflow": 770106, "parallax": 77
 # 5y +258R t 2.38) LIVE at $1,000 risk (live.BUDGETS["channel"]); stopped for good after CHANNEL_KILL_USD realised loss.
 _on = env("BENSIM_BOOKS", "imbalance,enigma,sflow,channel").lower()
 CHANNEL_SIDES = (1,) if env("BENSIM_CHANNEL_SIDES", "buy").lower() == "buy" else (1, -1)
+CHANNEL_SKIP_COIL = env("BENSIM_CHANNEL_SKIP_COIL", "1") == "1"  # 2026-11-25 user GO: skip channel fills in COIL (bensim/coil.py)
 CHANNEL_KILL_USD = float(env("BENSIM_CHANNEL_KILL_USD", "30000"))  # realised loss since start -> no new channel trades
 ON = [] if _on == "off" else [b for b in _on.split(",") if b in MAGICS]
 SHADOW = [b for b in env("BENSIM_BOOKS_SHADOW", "parallax,cta").lower().split(",") if b in MAGICS and b not in ON]
@@ -372,6 +373,13 @@ def step(initial: float, day_start: float, equity: float, halted: bool, dry: boo
                     if hit == "cancel":
                         c.execute("update live_books set status='CANCELLED', updated=now() where book=%s and symbol=%s and signal_time=%s and dir=%s and leg=%s", key)
                     elif hit == "fill":
+                        if book == "channel" and CHANNEL_SKIP_COIL and sym != "XAUUSD":  # 2026-11-25: skip fills in COIL (FX only)
+                            cz = coil.coil_at(h1, int(m5["t"][-1]))                        # same moment the backtest used (fill bar)
+                            if cz["coil"]:
+                                c.execute("update live_books set status='SKIP_COIL', extra=%s, updated=now() where book=%s and symbol=%s and signal_time=%s and dir=%s and leg=%s",
+                                          (json.dumps(dict(extra or {}, coil=cz), default=float), *key))
+                                log("INFO", f"BOOK channel {sym} {'BUY' if d == 1 else 'SELL'} fill SKIPPED: COIL (last 6 h {cz['ratio6']:.2f}x, yesterday {cz['yday']:.2f} ATR, {cz['hour']:02d} UTC)")
+                                continue
                         r = {"book": book, "symbol": sym, "signal_time": sig_t, "dir": d, "leg": leg, "kind": kind, "stop": stop,
                              "target": target, "hold": hold, "extra": extra}
                         if book == "sflow":
