@@ -156,11 +156,9 @@ def load_m5(sym: str, start: str | None, end: str | None) -> dict[str, np.ndarra
 
 
 def resample(b: dict[str, np.ndarray], sec: int) -> dict[str, np.ndarray]:
-    key = b["t"] // sec
-    s = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
-    e = np.r_[s[1:], len(key)]
-    return {"t": key[s] * sec, "open": b["open"][s], "high": np.maximum.reduceat(b["high"], s),
-            "low": np.minimum.reduceat(b["low"], s), "close": b["close"][e - 1]}
+    """sec-bars; 4H and up start where bensim.candles.MODE says (utc / New York 17:00)."""
+    from . import candles  # noqa: PLC0415
+    return candles.bars(b, sec)
 
 
 def _win(b: dict[str, np.ndarray], z: int, n: int) -> dict[str, np.ndarray]:

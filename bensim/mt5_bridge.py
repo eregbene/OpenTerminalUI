@@ -26,6 +26,17 @@ from urllib.parse import urlparse
 from .config import ACCOUNT_ID, BRIDGE_KEY, BRIDGE_URL, env
 
 MAX_BODY = 64 * 1024
+SUFFIX = env("BENSIM_SYMBOL_SUFFIX")  # broker symbol suffix (Risen: ".r"); the engine always speaks plain names
+
+
+def _sym(s: str) -> str:
+    return s if not SUFFIX or s.endswith(SUFFIX) else s + SUFFIX
+
+
+def _plain(d: dict) -> dict:
+    if SUFFIX and isinstance(d.get("symbol"), str) and d["symbol"].endswith(SUFFIX):
+        d["symbol"] = d["symbol"][: -len(SUFFIX)]
+    return d
 
 
 def _rows(rows: Any) -> list[dict[str, Any]]:
@@ -95,7 +106,7 @@ def make_handler(mt5: Any, key: str, account_id: str) -> type[BaseHTTPRequestHan
                 info = mt5.account_info()
                 return self._send(200, {"account_id": account_id, **(info._asdict() if info else {})}) if info else self._send(503, {"detail": str(mt5.last_error())})
             if self.path == "/positions":
-                return self._send(200, {"account_id": account_id, "items": [_nt(p) for p in (mt5.positions_get() or ())]})
+                return self._send(200, {"account_id": account_id, "items": [_plain(_nt(p)) for p in (mt5.positions_get() or ())]})
             self._send(404, {"detail": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -110,26 +121,26 @@ def make_handler(mt5: Any, key: str, account_id: str) -> type[BaseHTTPRequestHan
                 return
             if self.path == "/rates":
                 try:
-                    rows = mt5.copy_rates_from_pos(str(payload["symbol"]), int(payload["timeframe"]),
+                    rows = mt5.copy_rates_from_pos(_sym(str(payload["symbol"])), int(payload["timeframe"]),
                                                    int(payload.get("start", 1)), min(int(payload.get("count", 100)), 100_000))
                 except (KeyError, ValueError, TypeError) as exc:
                     return self._send(400, {"detail": f"bad request: {exc}"})
                 return self._send(200, {"account_id": account_id, "items": _rows(rows)})
             try:
                 if self.path == "/tick":
-                    sym = str(payload["symbol"])
+                    sym = _sym(str(payload["symbol"]))
                     mt5.symbol_select(sym, True)
                     info, tick = mt5.symbol_info(sym), mt5.symbol_info_tick(sym)
                     if info is None or tick is None:
                         return self._send(404, {"detail": f"no quote for {sym}: {mt5.last_error()}"})
                     keep = ("digits", "point", "trade_tick_value", "trade_tick_size", "volume_min", "volume_max", "volume_step",
                             "trade_stops_level", "trade_mode", "spread")
-                    return self._send(200, {"symbol": sym, "bid": tick.bid, "ask": tick.ask, "time": tick.time, **{k: _nt(getattr(info, k)) for k in keep}})
+                    return self._send(200, {"symbol": str(payload["symbol"]), "bid": tick.bid, "ask": tick.ask, "time": tick.time, **{k: _nt(getattr(info, k)) for k in keep}})
                 if self.path == "/order":
                     side = str(payload["side"])
                     if side not in ("BUY", "SELL") or float(payload["volume"]) <= 0:
                         return self._send(400, {"detail": "bad side/volume"})
-                    res = _market(mt5, str(payload["symbol"]), side, float(payload["volume"]), sl=float(payload["sl"]), tp=float(payload["tp"]),
+                    res = _market(mt5, _sym(str(payload["symbol"])), side, float(payload["volume"]), sl=float(payload["sl"]), tp=float(payload["tp"]),
                                   magic=int(payload.get("magic", 0)), comment=str(payload.get("comment", ""))[:31])
                     return self._send(200, res)
                 if self.path == "/close":
@@ -142,7 +153,7 @@ def make_handler(mt5: Any, key: str, account_id: str) -> type[BaseHTTPRequestHan
                 if self.path == "/deals":
                     from datetime import datetime, timezone
                     a, b = (datetime.fromtimestamp(int(payload[k]), timezone.utc) for k in ("start", "end"))
-                    return self._send(200, {"account_id": account_id, "items": [_nt(d) for d in (mt5.history_deals_get(a, b) or ())]})
+                    return self._send(200, {"account_id": account_id, "items": [_plain(_nt(d)) for d in (mt5.history_deals_get(a, b) or ())]})
             except (KeyError, ValueError, TypeError) as exc:
                 return self._send(400, {"detail": f"bad request: {exc}"})
             self._send(404, {"detail": "not found"})
@@ -159,7 +170,14 @@ def main() -> None:
     if not BRIDGE_KEY:
         raise SystemExit("refusing to start: no bridge key (MT5_ACCOUNT_100K_BRIDGE_API_KEY / MT5_BRIDGE_API_KEY)")
     path = env("MT5_PATH")
-    if not (mt5.initialize(path=path) if path else mt5.initialize()):
+    kw = {"path": path} if path else {}
+    # log the terminal into my_mt5_* from .env (never printed); only when a login is configured -- this PC's .env has
+    # AUTOLOGIN=1 without my_mt5_login and the terminal is already logged in (2026-11-24: bridge crashed on restart)
+    if env("BENSIM_MT5_AUTOLOGIN") == "1" and env("my_mt5_login"):
+        kw.update(login=int(env("my_mt5_login")), password=env("my_mt5_password"), server=env("my_mt5_server"))
+    if env("MT5_PORTABLE") == "1":  # Toshiba/Wine terminal keeps its data in its own folder
+        kw["portable"] = True
+    if not mt5.initialize(**kw):
         raise SystemExit(f"MT5 initialize failed: {mt5.last_error()}")
     info = mt5.account_info()
     if info is None or info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
@@ -168,6 +186,15 @@ def main() -> None:
     port = urlparse(BRIDGE_URL).port or 8773  # the port bensim.bridge calls, by construction
     print(f"bensim MT5 bridge: account {ACCOUNT_ID} (login {info.login}, {info.server}) on 127.0.0.1:{port}", flush=True)
     HTTPServer(("127.0.0.1", port), make_handler(mt5, BRIDGE_KEY, ACCOUNT_ID)).serve_forever()
+
+
+def _check() -> None:
+    global SUFFIX
+    SUFFIX = ".r"
+    assert _sym("EURUSD") == "EURUSD.r" and _sym("EURUSD.r") == "EURUSD.r"
+    assert _plain({"symbol": "XAUUSD.r"})["symbol"] == "XAUUSD" and _plain({"symbol": "BTCUSD"})["symbol"] == "BTCUSD"
+    SUFFIX = ""
+    assert _sym("EURUSD") == "EURUSD"
 
 
 if __name__ == "__main__":

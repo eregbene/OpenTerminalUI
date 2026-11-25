@@ -56,6 +56,12 @@ RISK_SCALE = float(env("BENSIM_BOOKS_RISK_SCALE", "0.5"))
 # 2026-11-10 user GO: sflow = JeaFx MATCHED (round 25): a zone lives until touched / closed through or WAIT_DAYS,
 # not killed by the next BOS. BENSIM_SFLOW_ZONE_LIFE=next_bos restores the old rule.
 sflow.ZONE_LIFE = env("BENSIM_SFLOW_ZONE_LIFE", "touch").lower()
+# 2026-11-24 user GO: corrected JeaFx rules (video + transcript re-check; his AUDJPY breaks and NZDJPY trades reproduced):
+# zone = last candle before the push that broke structure (still imbalanced), stop beyond that push's swing, protected
+# swing = where the breaking impulse started, swing = 5 candles + 1.5 ATR, no entries in "no man's land".
+# BENSIM_SFLOW_RULES=old restores the previous live rules.
+if env("BENSIM_SFLOW_RULES", "jea").lower() == "jea":
+    sflow.ZONE_ORIGIN, sflow.PROTECT, sflow.K, sflow.PULLBACK_ATR, sflow.CONSOL_STOP = "jea", "impulse", 5, 1.5, True
 IMB, ENIGMA = Params(), fvg_strategy.FvgParams(htf="H4")
 EX = Exec()
 DAY = 86400
@@ -156,9 +162,12 @@ def sig_sflow(sym: str, h1: dict) -> list[dict]:
     d, (top, bot) = e["d"], e["zone"]
     near, far = (top, bot) if d == 1 else (bot, top)
     t_bos = int(h1["t"][e["i"]]) + 3600
+    sw = far
+    if sflow.ZONE_ORIGIN == "jea":  # stop beyond the breaking push's swing, never inside the zone (= sflow.run)
+        sw = min(h1["low"][e["leg"]], far) if d == 1 else max(h1["high"][e["leg"]], far)
     return [{"kind": "zone", "signal_time": int(h1["t"][e["i"]]), "dir": d, "leg": 0, "entry": near,
-             "stop": far - d * 0.1 * atr(h1)[e["i"]], "target": 0.0, "cancel": far, "expire": t_bos + sflow.WAIT_DAYS * DAY,
-             "hold": sflow.HOLD_DAYS * DAY, "extra": {"t_origin": int(h1["t"][e["origin"]])}}]
+             "stop": float(sw - d * 0.1 * atr(h1)[e["i"]]), "target": 0.0, "cancel": far, "expire": t_bos + sflow.WAIT_DAYS * DAY,
+             "hold": sflow.HOLD_DAYS * DAY, "extra": {"t_origin": int(h1["t"][e.get("zone_origin", e["origin"])])}}]
 
 
 def sig_channel(sym: str, m5: dict, h1: dict) -> list[dict]:
@@ -273,6 +282,8 @@ def _send(cd: dict, initial: float, day_start: float, equity: float, opens: list
         return "SKIP_PRICE_OUTSIDE_PLAN", {"price": price}
     if cd["book"] == "sflow" and (target - price) * d < 1.0 * (price - cd["stop"]) * d:
         return "SKIP_RR_BELOW_1", {"price": price, "target": target}
+    if cd["book"] == "sflow" and (price - cd["stop"]) * d < 3 * pip(sym):  # as sflow._trade: no < 3 pip stops
+        return "SKIP_STOP_TOO_TIGHT", {"price": price, "stop": cd["stop"]}
     from .live import BUDGETS, size_trade  # noqa: PLC0415  (live imports this module)
     sz = size_trade(q, price, cd["stop"], BUDGETS[cd["book"]] * guard.risk_scale(initial, equity))  # 2026-11-09: fixed $
     if not sz["ok"]:
@@ -346,6 +357,10 @@ def step(initial: float, day_start: float, equity: float, halted: bool, dry: boo
                            where status='PENDING' and symbol=%s and book = any(%s)""", (sym, ON)).fetchall():
                     key = (book, sym, sig_t, d, leg)
                     newer = book == "sflow" and sflow.ZONE_LIFE == "next_bos" and any(int(h1["t"][e["i"]]) > sig_t for e in sflow.structure(h1)[-3:])
+                    if book == "sflow" and sflow.CONSOL_STOP and not newer:  # no man's land on H1 -> pending zone dies
+                        st_: list = []
+                        sflow.structure(h1, state=st_)
+                        newer = bool(st_) and st_[-1][1]
                     if now >= expire or newer:
                         c.execute("update live_books set status='EXPIRED', updated=now() where book=%s and symbol=%s and signal_time=%s and dir=%s and leg=%s", key)
                         continue

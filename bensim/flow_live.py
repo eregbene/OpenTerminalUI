@@ -31,13 +31,14 @@ import numpy as np
 import pandas as pd
 
 from . import bridge, db, guard, news_block
+from .config import env
 from . import edge_miner as em
 from . import macro_yields as my
 from .fxcm_history import PAIRS as ALL28
 from .mt5_time import server_to_utc, utc_to_server
 
 MAGIC = 770103
-MODE = os.environ.get("BENSIM_FLOW", "live").lower()  # 2026-10-19 user: live on the demo
+MODE = env("BENSIM_FLOW", "live").lower()  # .env or process env (2026-11-24); 2026-10-19 user: live on the demo
 ML_LOTS = float(os.environ.get("BENSIM_FLOW_ML_LOTS", "0.80"))
 AM_LOTS = float(os.environ.get("BENSIM_FLOW_AM_LOTS", "2.5"))
 PAIRS = my.PAIRS  # the 5 pairs with yields on both sides

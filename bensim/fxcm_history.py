@@ -39,7 +39,7 @@ def _to_m5(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def week(sym: str, y: int, w: int, tf: str = "H1") -> pd.DataFrame | None:
-    req = urllib.request.Request(URL.format(tf=tf, s=sym, y=y, w=w), headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(URL.format(tf="m1" if tf.startswith("m1") else tf, s=sym, y=y, w=w), headers={"User-Agent": "Mozilla/5.0"})
     for _ in range(3):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -69,7 +69,9 @@ def download(sym: str, start: str, tf: str = "H1") -> tuple[int, int]:
     t = pd.to_datetime(df.DateTime, format="%m/%d/%Y %H:%M:%S.%f", utc=True)
     df = df.assign(t=t.astype("int64") // 10**9).drop_duplicates("t").sort_values("t")
     df = df[df.t >= s.timestamp()]
-    np.savez_compressed(OUT / f"{sym}_{'M5' if tf == 'm1' else 'H1'}.npz", t=df.t.to_numpy(np.int64), o=df.BidOpen.to_numpy(), h=df.BidHigh.to_numpy(),
+    name = {"m1": "M5", "m1raw": "M1"}.get(tf, "H1")  # m1raw (round 39 scalping): keep the 1-minute bars
+    df = df[df.t >= s.timestamp()]
+    np.savez_compressed(OUT / f"{sym}_{name}.npz", t=df.t.to_numpy(np.int64), o=df.BidOpen.to_numpy(), h=df.BidHigh.to_numpy(),
                         l=df.BidLow.to_numpy(), c=df.BidClose.to_numpy(), spr=(df.AskClose - df.BidClose).clip(lower=0).to_numpy())
     return len(df), sum(f is None for f in frames)
 

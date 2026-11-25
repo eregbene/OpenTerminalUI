@@ -140,3 +140,39 @@ sflow replay (FXCM NZDJPY, 15M structure, 4-10 May 2025): 7 trades, ALL losers (
 
 ### Fix 1 (2026-11-09): zone lifetime
 sflow already found his demand zone EXACTLY (BOS 6 May 14:15 UTC, zone 85.401-85.261 = his 85.40/85.27 box) but killed it at the next HTF BOS (a 22:00 spike) and then flipped the trend on a dip below that spike's tiny protected low. He keeps a zone until price trades into it or closes through it. New option sflow.ZONE_LIFE='touch' (default unchanged 'next_bos'). Replay 4-10 May 2025: his +5.42% long reproduced (A long 7 May 18:05 UTC 85.401, stop 85.252, target 86.18, +5.21R); week -3.08R -> +1.11R. His 6 May supply shorts (+3.94%, -1%) still not matched; 4 extra losing trades remain (next: which breaks he ignores).
+
+## Full-size frame re-check (2026-11-24, frames D:/trading/jeafx_work/check/)
+**BOS / structure as he draws it**
+- 10:20 EURCHF 4H: HL = the LOWEST point before price broke the high; dips inside a range (red circles) are not HLs. H/HH/LH/LL labelled only on the big swings. -> code: protected low = lowest low between broken level and BOS close. OK.
+- 24:20 diagram: "BoS" line drawn from the swing high to the candle that breaks it, every break in the trend direction; the first break against the trend is NOT called CHoCH (he crosses it out) -- just a reversal break. -> code treats both as BOS. OK.
+- 28:10 / 29:50 AUDJPY 1H: BoS lines every swing high closed through (several per week on 1H; pull-backs ~1/3 of the leg). Protected low circled = the low before each BoS. A WICK under the protected low (red arrow 29:50) is not a BOS. -> code: close-only, k=3 bars + >=1 ATR pull-back. Check: his 1H swings look slightly smaller than 1 ATR in places -> possible missed BOS (verify on data).
+- 30:40 "no man's land": after a wick under the protected low AND two wicks over the high (circled), he boxes the range (red) = consolidation, no trade. 31:20: the break that counts = CLOSE under the protected low (the 8th-Jun low), labelled BoS. -> code: detected (state consol) but NOT USED by entries.
+- 37:30 GBPCAD 30M: small highs inside the fall/base are internal; the only valid high is where the impulse started. -> code pull-back filter. OK.
+- 41:30 AUDJPY 1H: wicks over the high (X) = liquidity sweep, level stays; the fall that follows confirms. -> code OK.
+**Trades** (see above sections): short #1 zone = last up candle before the drop that broke the low (mid-leg), stop above the LOWER HIGH; long + gold = base at the swing extreme; GBPUSD 5M = entry B with 11-pip stop to the HTF zone top.
+**Code gaps**: consolidation unused; zone placement for continuation trades ('impulse' option off, and its stop is wrong: zone edge instead of the swing); min RR 1 vs his 3-5R; live H1 vs his 15M/30M/10M/5M; live fill = market after an M5 touch.
+**Swing labels (HH / HL / LH / LL)**
+- 05:10 diagram: hh/hl labels on every swing of an uptrend; the HL that made the last HH is the one that matters (big circle). Close under it -> LL ("integrity broken"), then the next bounce that fails under the HH = LH, and the break under LL continues down. -> code: protected low = that HL; BOS down when closed under. OK.
+- 08:00 EURCHF 4H: LL can be a long WICK (red arrow, 23 May) -- the low level is the wick, but the trend change needs a CLOSE over the LH (HH at 27 May). -> code uses wick extremes for levels, closes for breaks. OK.
+- 16:00 diagram "I = pro trend, C = counter": impulse = leg making the new hh (or LL); correction = leg back inside it (arrows). -> code: impulse = protected swing -> BOS bar.
+- 22:40 EURCHF 4H phases: green UPTREND box, GREY box after the H where price only WICKED to the HL (red circle) without a close below and made no new high = consolidation; RED DOWNTREND starts at the CLOSE under the HL (LL), then LH, LL; GREEN again from the close over the LH (HH). Note: his grey phase = no new high + low only wicked; code's consol flag = wicks on BOTH sides (narrower) -- and unused.
+**Supply & demand**
+- 42:40 / 45:00 diagrams: demand zone = the small sideways BASE (often 2-3 candles, a little W) at the HL right before the impulse that made the BoS; box from the base low (= HL) to the top of the base, extended right. Each new BoS makes a NEW zone at the new HL; trade the newest one ("good place to buy"), price often wicks into it and goes. -> code: zone = swing low .. last opposite candle within 3 bars before it. Close; his base can span 2-3 candles.
+- 44:10 supply diagram: mirror at the LH base after a BoS down; a demand zone that price closes through is dead, and the supply that formed above it becomes the sell zone.
+- NZDJPY 51:10: 2nd short zone = the base at the 06:00 swing high (extreme) -> stopped -1% when price closed through it (the close also made the BoS up that started the long).
+
+## Transcript re-check (2026-11-24, CPU whisper from the user's MP3 -> D:/trading/jeafx_work/ms68.txt) + code fix
+His words that set the rules: zone = "the last candle before the impulse that has imbalance" / "...impulse to the downside
+that broke structure" (46:27-46:54); imbalance = later wicks never trade into it, filled zones are irrelevant, use "the
+last imbalance point in this leg" (47:05-48:32); "stop losses above those highs", "target the low" (49:01-49:18); demand
+for the long = last candle before the impulse that created the BOS, stop under the low, target the new high (52:09);
+wick both sides = consolidation until a close (30:04-30:40); "this will work on any time frame" (45:50); confirmation
+stop "above the swing high ... or over the higher time frame structure" (57:55); gold: "imbalanced demand zone, the
+lowest possible one" (62:07); sub-structure: sell the LTF close under the HL (stop above the next high) or the new LTF
+supply, only down to the HTF demand (65:36-66:05).
+Code (bensim/sflow.py, backtest only, live untouched): ZONE_ORIGIN='jea' (zone = deepest still-imbalanced last-candle-
+before-a-push inside the leg that broke structure, leg = last 3-bar swing before the BOS; imbalance checked from 3 bars
+after the zone candle; stop beyond the leg swing / zone), CONSOL_STOP (no entries once the HTF is in no man's land),
+pair M15/M5 added. Replay FXCM NZDJPY 4-10 May 2025 (M15/M5): his 3 trades reproduced -- short #1 as entry C 85.975
++5.5R (his +3.94%), short #2 85.905 -1R at the 22:00 spike (his -1%), long 85.401 +5.21R (his +5.42%). PULLBACK_ATR 1.0
+matches him best (1.5 loses #1, 2-3 lose all).

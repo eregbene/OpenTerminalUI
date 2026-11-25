@@ -194,6 +194,71 @@ def log(msg: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
+JOURNAL = CFG.with_name("simona_journal.csv")
+SEEN = CFG.with_name(CFG.stem + "_seen.json")
+JCOLS = ["position", "symbol", "side", "lots", "open_time_server", "open_price", "close_time_server", "close_price",
+         "first_sl", "first_tp", "last_sl", "last_tp", "close_by", "net_usd", "risk_usd", "r", "her_note"]
+CLOSE_BY = {3: "expert/guard", 4: "SL", 5: "TP", 6: "stop-out", 0: "manual (desktop)", 1: "manual (phone)", 2: "manual (web)"}
+
+
+def r_multiple(net: float, open_px: float, sl: float, tick_value: float, tick_size: float, lots: float) -> tuple[float, float]:
+    """(risk in $ at the first stop, net / risk). No stop -> (0, nan)."""
+    if not sl or not tick_size:
+        return 0.0, float("nan")
+    risk = abs(open_px - sl) / tick_size * tick_value * lots
+    return risk, (net / risk if risk else float("nan"))
+
+
+def journal(mt5, mine, now_srv: int) -> None:
+    """Append every newly CLOSED trade of her account to simona_journal.csv (first run backfills 90 days).
+    Stops/targets are taken from the live positions as first seen (fallback: the opening order's sl/tp)."""
+    import csv
+    seen = json.loads(SEEN.read_text()) if SEEN.exists() else {}
+    open_now = {p.ticket: p for p in mine(mt5.positions_get())}
+    for p in open_now.values():
+        s = seen.setdefault(str(p.ticket), {"sl0": p.sl, "tp0": p.tp})
+        s["sl0"], s["tp0"] = s["sl0"] or p.sl, s["tp0"] or p.tp
+        s["sl"], s["tp"] = p.sl, p.tp
+    done = set()
+    if JOURNAL.exists():
+        with JOURNAL.open(newline="") as f:
+            done = {r["position"] for r in csv.DictReader(f)}
+    by_pos = defaultdict(list)
+    for d in mine(mt5.history_deals_get(now_srv - 90 * DAY, now_srv + DAY)):
+        if d.type in (0, 1):
+            by_pos[d.position_id].append(d)
+    new = []
+    for pid, ds in by_pos.items():
+        ins, outs = [d for d in ds if d.entry == 0], [d for d in ds if d.entry in (1, 3)]
+        if not ins or not outs or pid in open_now or str(pid) in done:
+            continue
+        lots = sum(d.volume for d in ins)
+        avg = lambda xs: sum(d.price * d.volume for d in xs) / sum(d.volume for d in xs)
+        s = seen.pop(str(pid), {})
+        sl0, tp0 = s.get("sl0", 0.0), s.get("tp0", 0.0)
+        if not sl0 and (od := mt5.history_orders_get(position=pid)):
+            sl0, tp0 = od[0].sl, od[0].tp
+        net = sum(d.profit + d.commission + d.swap + d.fee for d in ds)
+        info = mt5.symbol_info(ins[0].symbol)
+        risk, r = r_multiple(net, avg(ins), sl0, info.trade_tick_value if info else 0, info.trade_tick_size if info else 0, lots)
+        new.append({"position": pid, "symbol": ins[0].symbol, "side": "BUY" if ins[0].type == 0 else "SELL", "lots": round(lots, 2),
+                    "open_time_server": time.strftime("%Y-%m-%d %H:%M", time.gmtime(ins[0].time)), "open_price": avg(ins),
+                    "close_time_server": time.strftime("%Y-%m-%d %H:%M", time.gmtime(outs[-1].time)), "close_price": avg(outs),
+                    "first_sl": sl0, "first_tp": tp0, "last_sl": s.get("sl", ""), "last_tp": s.get("tp", ""),
+                    "close_by": CLOSE_BY.get(outs[-1].reason, str(outs[-1].reason)) + (f" ({outs[-1].comment})" if outs[-1].comment else ""),
+                    "net_usd": round(net, 2), "risk_usd": round(risk, 2), "r": round(r, 2) if r == r else "", "her_note": ""})
+    if new:
+        new.sort(key=lambda x: x["close_time_server"])
+        first = not JOURNAL.exists()
+        with JOURNAL.open("a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=JCOLS)
+            if first:
+                w.writeheader()
+            w.writerows(new)
+        log(f"journal: {len(new)} closed trade(s) added to {JOURNAL.name}")
+    SEEN.write_text(json.dumps(seen))
+
+
 def close_pos(mt5, p, why: str) -> None:
     info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
     buy = p.type == mt5.POSITION_TYPE_BUY
@@ -228,7 +293,11 @@ def live() -> None:
             log(f"week {time.strftime('%Y-%m-%d', time.gmtime(wk))} rules {cfg['rules']} floating={cfg.get('floating', True)} trading_hours={cfg.get('trading_hours')}")
         acct = mt5.account_info() if mt5.terminal_info() else None
         if acct is None:
-            mt5.initialize(path=cfg["terminal"], portable=cfg.get("portable", False))
+            kw = {}
+            if os.environ.get("TG_MT5_AUTOLOGIN") == "1":  # Toshiba/Wine: log her terminal in from .env (never printed)
+                from .config import env
+                kw = dict(login=int(env("TG_MT5_LOGIN")), password=env("TG_MT5_PASSWORD"), server=env("TG_MT5_SERVER"))
+            mt5.initialize(path=cfg["terminal"], portable=cfg.get("portable", False), **kw)
             acct = mt5.account_info()
         if acct is None or (cfg.get("login") and acct.login != cfg["login"]):
             down += 1
@@ -280,6 +349,10 @@ def live() -> None:
             log("ALERT: Algo Trading is OFF in the terminal -- the guard cannot close trades")
         if utc - last >= 300:
             last = utc
+            try:  # her trade journal -- a failure here never touches the guard
+                journal(mt5, mine, t)
+            except Exception as exc:
+                log(f"journal error: {exc!r}")
             log(f"day {day:+.2f} week {week:+.2f} equity {acct.equity:.2f} "
                 + (f"LOCKED ({st['why']})" if locked else "ok"))
         time.sleep(1)
@@ -350,6 +423,9 @@ if __name__ == "__main__":
     dl = {"day_loss": 0, "week_loss": 0, "day_profit": 0, "week_profit": 0, "day_losses": 2000}
     assert breach(1000, 1000, dl, mon, losses=2000) == ("DAY LOSSES", mon + DAY)  # -1k, +3k, -1k = 2k of losses
     assert breach(1000, 1000, dl, mon, losses=1999) is None
+    # journal R: EURUSD 1 lot, 20-pip stop ($10/pip) = $200 risk; +$200 net = +1R; no stop -> no R
+    assert np.allclose(r_multiple(200.0, 1.1000, 1.0980, 1.0, 0.00001, 1.0), (200.0, 1.0))
+    assert r_multiple(50.0, 1.1, 0.0, 1.0, 0.00001, 1.0)[0] == 0.0
     from types import SimpleNamespace as P
     G = [["GBPUSD", "EURUSD", "USDCAD"], ["XAUUSD"]]
     ps = [P(symbol="EURUSD", time_msc=1, ticket=1), P(symbol="XAUUSD", time_msc=2, ticket=2),

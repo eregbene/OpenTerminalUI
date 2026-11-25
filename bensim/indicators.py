@@ -28,6 +28,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from . import candles
+from .config import env
+
 Bars = dict[str, np.ndarray]
 KILLZONES = ((7, 10), (12, 15))
 ASIA = (0, 6)
@@ -115,11 +118,40 @@ def order_block(b: Bars, pivot: int, brk: int, d: int, a200: np.ndarray) -> dict
     return {"dir": d, "bar": best, "formed": brk, "top": top, "bottom": bot, "mitigated": brk + 1 + int(hit[0]) if len(hit) else len(c)}
 
 
+FVG_RULE = env("BENSIM_FVG_RULE", "old").lower()  # "old" (body-move filter, wick mitigation) | "lux" (LuxAlgo as published)
+
+
+def _fvgs_lux(b: Bars) -> list[dict]:
+    """LuxAlgo 'Fair Value Gap' as published: bullish = low > high[2] and close[1] > high[2] and the RELATIVE GAP
+    HEIGHT (low - high[2]) / high[2] > threshold; Auto threshold = the cumulative mean of relative FVG heights (of the
+    raw gaps seen so far); mitigated when a bar CLOSES beyond the far edge. Bearish mirrored."""
+    h, l, c = b["high"], b["low"], b["close"]
+    n = len(c)
+    out, s_sum, s_n = [], 0.0, 0
+    for i in range(2, n):
+        for d in (1, -1):
+            if d == 1 and not (l[i] > h[i - 2] and c[i - 1] > h[i - 2]):
+                continue
+            if d == -1 and not (h[i] < l[i - 2] and c[i - 1] < l[i - 2]):
+                continue
+            rel = (l[i] - h[i - 2]) / h[i - 2] if d == 1 else (l[i - 2] - h[i]) / h[i]
+            thr = s_sum / s_n if s_n else 0.0
+            s_sum, s_n = s_sum + rel, s_n + 1
+            if rel <= thr:
+                continue
+            top, bot = (float(l[i]), float(h[i - 2])) if d == 1 else (float(l[i - 2]), float(h[i]))
+            hit = np.flatnonzero(c[i + 1:] < bot) if d == 1 else np.flatnonzero(c[i + 1:] > top)
+            out.append({"dir": d, "formed": i, "top": top, "bottom": bot, "mitigated": i + 1 + int(hit[0]) if len(hit) else n})
+    return out
+
+
 def fvgs(b: Bars, auto: bool = True) -> list[dict]:
     """LuxAlgo FVGs with the auto threshold (2 x running mean of |bar i-1 body move %|); auto=False = every plain
     3-candle gap (the course definition: any gap between candle 1 and candle 3 -- no size or middle-close rule)."""
     o, h, l, c = b["open"], b["high"], b["low"], b["close"]
     n = len(c)
+    if FVG_RULE == "lux" and auto:  # LuxAlgo as published (TradingView description, verified 2026-11-24)
+        return _fvgs_lux(b)
     delta = np.r_[0.0, (c[:-1] - o[:-1]) / o[:-1] * 100]  # bar i-1's move, seen at bar i
     thr = np.cumsum(np.abs(delta)) / np.arange(1, n + 1) * 2 if auto else np.full(n, -np.inf)
     out = []
@@ -158,10 +190,10 @@ def equal_levels(b: Bars, a200: np.ndarray, length: int = 3, thr: float = 0.1) -
 
 
 def day_levels(b: Bars) -> dict[str, np.ndarray]:
-    """Previous UTC day high/low and the latest finished Asian range (00-06 UTC), per bar.
+    """Previous day high/low (day per bensim.candles: UTC or NY 17:00) and the latest finished Asian range (00-06 UTC), per bar.
     numpy version of the original pandas groupby (identical output, ~30x faster; bars are in time order)."""
     t = b["t"]
-    day = t // 86400
+    day = candles.bar_key(t, 86400)  # previous DAY: UTC midnight or New York 17:00 (bensim.candles.MODE)
     hour = (t % 86400) // 3600
     n = len(t)
     first = np.r_[0, np.flatnonzero(np.diff(day)) + 1] if n else np.zeros(0, int)

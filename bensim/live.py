@@ -31,7 +31,7 @@ import numpy as np
 
 from . import bennett_strategy as bstrat
 from . import orderflow_strategy as ofs
-from . import books, bridge, crypto_paper, db, flow_live, guard, indicators, journal, news_block, sizing, trade_watch
+from . import books, bridge, crypto_paper, db, flow_live, guard, indicators, journal, news_block, rates_live, sizing, trade_watch
 from .backtest import _win, resample
 from .config import ROOT, env
 from .mt5_time import server_to_utc
@@ -41,7 +41,7 @@ MAGIC = 770101
 PARAMS = Params(zone_mode="fib", confirm_any=("killzone", "poi", "sweep"), confirm_min=2)  # fib 61.8% + any 2 of (killzone, POI, sweep), fixed SL/TP
 RISK_PCT = float(env("BENSIM_RISK_PCT", "0.5"))
 # 2026-10-13: AUDUSD and USDJPY dropped -- negative in 2025, 2026 and over 5 years (and under Bennett)
-LIVE_SYMBOLS = [x for x in env("BENSIM_LIVE_SYMBOLS", "EURUSD,GBPUSD,USDCHF,USDCAD,XAUUSD").split(",") if x]
+LIVE_SYMBOLS = [x for x in env("BENSIM_LIVE_SYMBOLS", "EURUSD,GBPUSD,USDCHF,USDCAD,XAUUSD").split(",") if x.strip()]
 WEAK_SETUP_RISK = float(env("BENSIM_WEAK_SETUP_RISK", "0.5"))  # (unused since 2026-11-09: fixed $ budgets below)
 # 2026-11-09 user: fixed $ risk per trade, lots from the pip value incl. spread/slippage/commission (bensim.sizing) for
 # fib618, Bennett, the books and the manager; Flow ML/AM keep their own %-at-disaster-stop sizing (lots_for).
@@ -68,6 +68,7 @@ FZ_KILL_USD = float(env("BENSIM_FAIZ_KILL_USD", "10000"))
 SIG_TABLE = {MAGIC_BN: "live_signals_bennett", MAGIC_FZ: "live_signals_faiz"}
 BN_RISK_SCALE = float(env("BENSIM_BENNETT_RISK_SCALE", "0.5"))  # x RISK_PCT: half risk while it proves itself live
 PRAGUE = ZoneInfo("Europe/Prague")
+SECONDARY = env("BENSIM_SECONDARY") == "1"  # 2026-11-25: Risen demo engine
 FRIDAY_CLOSE_UTC = int(env("BENSIM_FRIDAY_CLOSE_UTC", "20"))  # Friday hour (UTC) to close everything; FX closes 21:00Z summer / 22:00Z winter
 
 SCHEMA = """
@@ -306,10 +307,16 @@ def cycle(dry: bool) -> None:
         flow_live.step(time.time(), initial, day_start, equity, halted, dry, log, state)
     except Exception as exc:
         log("ERROR", f"FLOW: {exc!r}\n{traceback.format_exc(limit=3)}")
+    try:  # RATES book (bensim.rates_live, round 38): daily 2y-yield-gap direction on 3 USD pairs, own magic 770300
+        rates_live.step(time.time(), halted, dry, log, state)
+    except Exception as exc:
+        log("ERROR", f"RATES: {exc!r}\n{traceback.format_exc(limit=3)}")
     try:  # research books (bensim.books): own magics, one trade per pair across ALL books, highest confirmation wins
         books.step(initial, day_start, equity, halted, dry, log, bars, h1_bars, windows, open_risk, {MAGIC, MAGIC_BN, MAGIC_FZ, flow_live.MAGIC})
     except Exception as exc:
         log("ERROR", f"BOOKS: {exc!r}\n{traceback.format_exc(limit=3)}")
+    if SECONDARY:  # a second account's engine (bensim.second): the journal + crypto paper book write shared files -> main engine only
+        return
     try:  # weekly trade review (bensim.journal, observe only): Saturday from 06:00 UTC, background process
         journal.schedule(state, log)
     except Exception as exc:

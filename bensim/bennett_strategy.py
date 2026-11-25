@@ -99,12 +99,9 @@ def _cut(b: Bars, n: int) -> Bars:
 
 
 def agg(h1: Bars, sec: int) -> Bars:
-    """H1 bars -> sec bars on UTC boundaries (4H / daily)."""
-    key = h1["t"] // sec
-    s = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
-    e = np.r_[s[1:], len(key)]
-    return {"t": key[s] * sec, "open": h1["open"][s], "high": np.maximum.reduceat(h1["high"], s),
-            "low": np.minimum.reduceat(h1["low"], s), "close": h1["close"][e - 1]}
+    """H1 bars -> sec bars (4H / daily) on bensim.candles boundaries; the weekly call passes pre-shifted times -> UTC rule."""
+    from . import candles  # noqa: PLC0415
+    return candles.bars(h1, sec, None if sec != 7 * 86400 else "utc")
 
 
 def closed(b: Bars, sec: int, now: int) -> Bars:

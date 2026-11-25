@@ -43,6 +43,56 @@ def channel(h4: dict, j: int) -> tuple[float, float, float] | None:
     return k, at + dn, at + up
 
 
+RULES = "old"  # live unchanged until tested longer; "video" (2026-11-24 re-check of his USDCAD trade, below) | "old" (the frozen 2026-11 version)
+WAIT_H = 72  # video: the limit rests while price holds above the low (he filled ~23 h after the iCHoCH); old: 24
+
+
+def walk(m15: dict, i: int, d: int, look: int = 96) -> tuple[int, float] | None:
+    """His "walk it lower" (5:42-6:31, buys; sells mirrored): inside the last `look` 15M bars, every CLOSE below a
+    confirmed 3-candle swing low is an iBOS and moves the PROTECTED high to the highest high between that swing low and
+    the breaking candle. Bar i is the iCHoCH when it is the first close above the protected high after >= 1 iBOS.
+    Returns (bar of the low, protected level) or None."""
+    h, lo, c = (m15["high"], m15["low"], m15["close"]) if d == 1 else (-m15["low"], -m15["high"], -m15["close"])
+    s = max(2, i - look)
+    sw, prot, ibos = None, None, 0
+    for j in range(s, i):
+        if lo[j - 1] < lo[j - 2] and lo[j - 1] < lo[j]:  # swing low at j-1, confirmed by bar j
+            sw = j - 1
+        if sw is not None and c[j] < lo[sw]:  # iBOS: close below the swing low
+            prot, ibos, sw = float(h[sw:j + 1].max()), ibos + 1, None
+    if not ibos or prot is None or not (c[i] > prot >= c[i - 1]):
+        return None
+    low_i = s + int(np.argmin(lo[s:i + 1]))
+    return low_i, (prot if d == 1 else -prot)
+
+
+def fvg_in(m15: dict, a: int, b: int, d: int, zlo: float, zhi: float) -> bool:
+    """A 15M fair value gap in the CHoCH leg (bars a..b) overlapping [zlo, zhi] ("OTE sitting right in this imbalance")."""
+    h, lo = m15["high"], m15["low"]
+    for k in range(a + 1, b):
+        g = (h[k - 1], lo[k + 1]) if d == 1 else (h[k + 1], lo[k - 1])  # (gap bottom, gap top)
+        if g[1] > g[0] and g[0] <= zhi and g[1] >= zlo:
+            return True
+    return False
+
+
+def imb_target(h4: dict, d: int, entry: float, min_dist: float) -> float | None:
+    """His target (12:44-12:58): the nearest 4H imbalance left by the move against us that nothing has traded back into
+    yet, at least min_dist away; target = its near edge (the mitigation). Buys: bearish gaps above."""
+    h, lo, n = h4["high"], h4["low"], len(h4["t"])
+    best = None
+    for j in range(max(1, n - N4), n - 1):
+        if d == 1 and h[j + 1] < lo[j - 1] and (j + 2 >= n or h[j + 2:].max() < lo[j - 1]):
+            edge = float(h[j + 1])
+            if edge >= entry + min_dist and (best is None or edge < best):
+                best = edge
+        if d == -1 and lo[j + 1] > h[j - 1] and (j + 2 >= n or lo[j + 2:].min() > h[j - 1]):
+            edge = float(lo[j + 1])
+            if edge <= entry - min_dist and (best is None or edge > best):
+                best = edge
+    return best
+
+
 def setup(h4: dict, m15: dict, i: int, d: int, p: float) -> dict | None:
     """Rules 1-3 + the order (4-6) for the 15M bar i that just closed: {entry, stop, ext, target} or None.
     h4 must hold only 4H bars closed by the close of bar i. Shared by the backtest (run) and the live book."""
@@ -54,6 +104,27 @@ def setup(h4: dict, m15: dict, i: int, d: int, p: float) -> dict | None:
         return None
     _, bot, top = ch
     w = top - bot
+    if RULES == "video":  # his USDCAD 9-10 Mar 2026 trade, frame by frame (1.35442 / 1.35225 / 1.36526, 5R)
+        wk = walk(m15, i, d)
+        if wk is None:
+            return None
+        low_i, _ = wk
+        ext = float(lo[low_i] if d == 1 else h[low_i])
+        if (ext > bot + 0.25 * w) if d == 1 else (ext < top - 0.25 * w):  # "right there at the bottom of the channel"
+            return None
+        leg_hi = float(h[low_i:i + 1].max() if d == 1 else lo[low_i:i + 1].min())
+        z62, z79 = leg_hi - 0.62 * (leg_hi - ext), leg_hi - 0.79 * (leg_hi - ext)
+        if not fvg_in(m15, low_i, i + 1, d, min(z62, z79), max(z62, z79)):
+            return None  # no imbalance in the OTE: he waits for "OTE within this imbalance"
+        entry = leg_hi - 0.705 * (leg_hi - ext)  # middle of the OTE (his 1.35442 = 71%)
+        stop = ext - d * 3.5 * p  # "three or four pips below that low"
+        risk = (entry - stop) * d
+        if risk <= 0:
+            return None
+        target = imb_target(h4, d, entry, 3 * risk)  # "3R minimum"; no imbalance far enough -> no trade
+        if target is None:
+            return None
+        return {"entry": float(entry), "stop": float(stop), "ext": ext, "target": float(target)}
     # 2 location: the extreme of the last 32 15M bars is inside the outer quarter
     seg = slice(max(0, i - 32), i + 1)
     ext_i = seg.start + int(np.argmin(lo[seg]) if d == 1 else np.argmax(h[seg]))
@@ -110,11 +181,16 @@ def run(sym: str, start: str, end: str, sides: tuple = (1, -1)) -> list[dict]:
 def _fill_and_exit(m5, sym, d, t_from, entry, stop, ext, target, p) -> dict | None:
     t, h, lo, c = m5["t"], m5["high"], m5["low"], m5["close"]
     i0 = int(np.searchsorted(t, t_from))
-    i1 = int(np.searchsorted(t, t_from + 86400))
+    i1 = int(np.searchsorted(t, t_from + (WAIT_H if RULES == "video" else 24) * 3600))
     k = None
     for i in range(i0, min(i1, len(t))):
         if (c[i] < ext) if d == 1 else (c[i] > ext):
             return None  # the low broke before the pullback filled
+        ts = pd.Timestamp(int(t[i]), unit="s")
+        if (ts.dayofweek == 4 and ts.hour >= 20) or ts.dayofweek >= 5:  # 2026-11-24: no fills after the Friday close
+            return None  # (live closes everything Fri 20:00 UTC and sends nothing until Monday)
+        if RULES == "video" and ((h[i] >= target) if d == 1 else (lo[i] <= target)):
+            return None  # the target was reached before the pullback -- the trade is gone
         if (lo[i] <= entry) if d == 1 else (h[i] >= entry):
             k = i
             break

@@ -169,10 +169,8 @@ def _week(t: int) -> int:
 
 
 def _agg(b: Bars, sec: int) -> Bars:
-    key = b["t"] // sec
-    s = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
-    return {"t": key[s] * sec, "open": b["open"][s], "high": np.maximum.reduceat(b["high"], s),
-            "low": np.minimum.reduceat(b["low"], s), "close": b["close"][np.r_[s[1:], len(key)] - 1]}
+    from . import candles  # noqa: PLC0415
+    return candles.bars(b, sec)
 
 
 def _context_ok(htf: Bars | None, known: int, d: int, entry: float, p: Params) -> bool:
@@ -212,10 +210,8 @@ def plan(m: Bars, h1: Bars, m5: Bars, symbol: str, p: Params = Params(), waiting
     h1_tr = trend(h1)
     h4_tr = h4_t = None
     if p.h4_bias:  # H4 from H1 on UTC 4-hour boundaries; only completed H4 bars count (checked in _ict_ok)
-        key = h1["t"] // 14400
-        s = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
-        h4 = {"t": key[s] * 14400, "high": np.maximum.reduceat(h1["high"], s), "low": np.minimum.reduceat(h1["low"], s),
-              "close": h1["close"][np.r_[s[1:], len(key)] - 1]}
+        from . import candles  # noqa: PLC0415
+        h4 = candles.bars(h1, 14400)
         h4_tr, h4_t = trend(h4), h4["t"]
     cur15 = (int(m5["t"][-1]) // p.entry_sec) * p.entry_sec  # "now" = the entry-tf bar holding the newest completed M5 bar
     last = int(np.searchsorted(m["t"], cur15)) - 1

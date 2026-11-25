@@ -46,11 +46,8 @@ class FvgParams:
 
 
 def to_h4(h1: Bars) -> Bars:
-    key = h1["t"] // 14400
-    s = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
-    e = np.r_[s[1:], len(key)]
-    return {"t": key[s] * 14400, "open": h1["open"][s], "high": np.maximum.reduceat(h1["high"], s),
-            "low": np.minimum.reduceat(h1["low"], s), "close": h1["close"][e - 1]}
+    from . import candles  # noqa: PLC0415  (4H boundaries: utc or New York 17:00, see bensim.candles)
+    return candles.bars(h1, 14400)
 
 
 def htf_gap_tapped(m: Bars, i: int, d: int, gaps: list[dict], htf_t: np.ndarray, sec: int, tap_bars: int) -> tuple[dict, int] | None:

@@ -61,10 +61,18 @@ if ($bridges.Count -gt 1) {  # duplicates: keep the one that owns the port
 $wd = Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -like '*python -m bensim.live*' }
 if (-not $wd) { & (Join-Path $root "bensim\start_live.ps1"); Log "started the engine watchdog"; Start-Sleep 60 }
 
+# 4b. Risen-Trade DEMO (2026-11-25): its terminal + its own watchdog (bensim.second; port 8774, DB bensim_risen)
+$risenTerm = "E:\MT5\Risen-Demo\terminal64.exe"
+if (-not (Get-CimInstance Win32_Process -Filter "name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq $risenTerm }) -and (Test-Path $risenTerm)) {
+    Start-Process $risenTerm -ArgumentList '/portable'; Log "started MT5 terminal $risenTerm"; Start-Sleep 45 }
+$rwd = Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -like '*bensim.second live*' }
+if (-not $rwd) { & (Join-Path $root "bensim\start_risen.ps1"); Log "started the Risen engine watchdog" }
+
 # 5. priorities: live trading always beats research (MT5, bridge, engine, Docker/Postgres at High)
 $high = @()
 $high += Get-CimInstance Win32_Process -Filter "name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq $terminal }
-$high += Get-CimInstance Win32_Process -Filter "name='python.exe'" | Where-Object { $_.CommandLine -like '*bensim.mt5_bridge*' -or $_.CommandLine -like '*bensim.live*' }
+$high += Get-CimInstance Win32_Process -Filter "name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq $risenTerm }
+$high += Get-CimInstance Win32_Process -Filter "name='python.exe'" | Where-Object { $_.CommandLine -like '*bensim.mt5_bridge*' -or $_.CommandLine -like '*bensim.live*' -or $_.CommandLine -like '*bensim.second*' }
 $high += Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('vmmemWSL', 'vmmem', 'com.docker.backend.exe') }
 foreach ($p in $high) {
     $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
