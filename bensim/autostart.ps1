@@ -5,7 +5,7 @@
 $ErrorActionPreference = "Continue"
 $root = Split-Path $PSScriptRoot
 $log = Join-Path $root "logs\autostart.log"
-$terminal = "E:\MT5\Bensim-100k\terminal64.exe"
+$terminal = "E:\MT5\Bensim-100K\terminal64.exe"
 $port = 8773
 function Log($m) { Add-Content $log "$(Get-Date -Format s) $m" }
 
@@ -67,6 +67,16 @@ if (-not (Get-CimInstance Win32_Process -Filter "name='terminal64.exe'" | Where-
     Start-Process $risenTerm -ArgumentList '/portable'; Log "started MT5 terminal $risenTerm"; Start-Sleep 45 }
 $rwd = Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -like '*bensim.second live*' }
 if (-not $rwd) { & (Join-Path $root "bensim\start_risen.ps1"); Log "started the Risen engine watchdog" }
+# 4c. Lewis Kelly model on the Risen DEMO (2026-11-25 user GO): NY 07-10, $500 risk, magic 770400
+$lkwd = Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -like '*lk_live.py live*' }
+if (-not $lkwd -and (Test-Path "D:\trading\new_strategy_lewis_jeafx\start_lk.ps1")) { & "D:\trading\new_strategy_lewis_jeafx\start_lk.ps1"; Log "started the Lewis Kelly demo watchdog" }
+# 4d. Faiz NEWS-ONLY on the ICM DEMO (2026-11-26 user GO): 25 FX, $500 risk, magic 770500
+$fzwd = Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -like '*faiz_news_live.py*live*' }
+if (-not $fzwd -and (Test-Path "D:\trading\faiz_news_live\start_fzn.ps1")) { & "D:\trading\faiz_news_live\start_fzn.ps1"; Log "started the Faiz news-only demo watchdog" }
+
+# 4e. bridge health alarm: a port without a listener for >= 15 min -> ALARM + desktop popup (2026-11-29 outage went unseen)
+foreach ($b in @(@{p = 8773; n = "ICM 100k"}, @{p = 8774; n = "Risen"})) {
+    & (Join-Path $root "bensim\bridge_health.ps1") -Port $b.p -Name $b.n -StateDir (Join-Path $root "logs") -Log $log }
 
 # 5. priorities: live trading always beats research (MT5, bridge, engine, Docker/Postgres at High)
 $high = @()
